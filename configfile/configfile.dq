@@ -29,7 +29,7 @@ protected
     sp       <- OStrParse()
 
     func ParseError(astr : rostr) [[overload]] ..
-    func ParseError(astr : rostr, values : []anyvalue) [[overload]] ..
+    func ParseError(astr : rostr, values : varargs) [[overload]] ..
 
 public
     filename : str
@@ -76,7 +76,7 @@ func OConfigFile.ParseError(astr : rostr)  [[overload]]:
     raise EConfigFile('{}:{}: {}', [filename, sp.GetLineNum(), astr])
 endfunc
 
-func OConfigFile.ParseError(astr : rostr, values : []anyvalue)  [[overload]]:
+func OConfigFile.ParseError(astr : rostr, values : varargs)  [[overload]]:
     raise EConfigFile('{}:{}: {}', [filename, sp.GetLineNum(), @.Format(astr, values)])
 endfunc
 
