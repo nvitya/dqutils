@@ -1,0 +1,42 @@
+use vscope_data, math, print
+
+const RMS_PERIOD : float64 = 0.02  // one 50 Hz cycle, in seconds
+
+func AddRmsWave(scope : OScopeData, source : OWaveData):
+    var window : int = @.LRound(RMS_PERIOD / source.samplt)
+    if window < 1 or source.data.length < window:
+        raise EScopeData('Wave "{}" is too short for a full RMS window', [source.name])
+    endif
+
+    var rms : OWaveData = scope.AddWave(source.name + ' RMS', source.samplt)
+    rms.startt = source.startt + (window - 1) * source.samplt
+    rms.dataunit = source.dataunit
+    rms.groupid = source.groupid
+    rms.viewscale = source.viewscale
+    rms.data.SetLength(source.data.length - window + 1)
+
+    var sum_squares : float64 = 0
+    for i : int = 0 count source.data.length:
+        var sample : float64 = source.data[i]
+        sum_squares += sample * sample
+        if i >= window:
+            var oldest : float64 = source.data[i - window]
+            sum_squares -= oldest * oldest
+        endif
+        if i >= window - 1:
+            rms.data[i - window + 1] = @.Sqrt(@.FMax(0, sum_squares) / window)
+        endif
+    endfor
+endfunc
+
+func *Main():
+    var scope <- OScopeData()
+    scope.LoadFromFile('u0_iac.bscope')
+    if scope.wave_count <> 2:
+        raise EScopeData('Expected two source waves in u0_iac.bscope')
+    endif
+    AddRmsWave(scope, scope.waves[0])
+    AddRmsWave(scope, scope.waves[1])
+    scope.SaveToFile('u0_iac_rms.bscope')
+    PrintLn('Saved u0_iac_rms.bscope with {} waves', [scope.wave_count])
+endfunc
