@@ -1,0 +1,71 @@
+use math
+
+type TFloat = float64
+
+object OFltMovAvg:
+public
+    winsize          : int = 1
+    wdata            : [*] TFloat
+    widx             : int = 0
+    sum              : TFloat = 0
+    value            : TFloat = 0
+public
+    func Init(awinsize : int, avalue : TFloat) ..
+    func Next(num : TFloat) -> TFloat ..
+endobject
+
+// First order IIR low pass filter
+
+object OFltLowPass:
+private
+    Alpha            : TFloat = 1
+    OutputValue      : TFloat = 0
+public
+    func Init(f_Hz : TFloat, fs_Hz : TFloat) ..
+    func Calc(input : TFloat) -> TFloat ..
+endobject
+
+
+implementation
+
+// -------------------------------------------------------------
+
+func OFltMovAvg.Init(awinsize : int, avalue : TFloat):
+    winsize = awinsize
+    wdata.SetLength(awinsize)
+    for i : int = 0 count winsize:
+        wdata[i] = avalue
+    endfor
+    sum = winsize * avalue
+    widx = 0
+endfunc
+
+func OFltMovAvg.Next(num : TFloat) -> TFloat:
+    sum -= wdata[widx]
+    wdata[widx] = num
+    sum += num
+    ++widx
+    if widx >= winsize:
+        widx = 0
+    endif
+    value = sum / winsize
+    return value
+endfunc
+
+// -------------------------------------------------------------
+
+func OFltLowPass.Init(f_Hz : TFloat, fs_Hz : TFloat):
+    use math
+    #if SizeOf(TFloat) < 8
+        Alpha = 1 - Exp32((-2 * M_PI32 * f_Hz) / fs_Hz)
+    #else
+        Alpha = 1 - Exp((-2 * M_PI * f_Hz) / fs_Hz)
+    #endif
+    OutputValue = 0
+endfunc
+
+func OFltLowPass.Calc(input : TFloat) -> TFloat:
+    OutputValue = Alpha * input + (1 - Alpha) * OutputValue
+    return OutputValue
+endfunc
+
