@@ -2,7 +2,8 @@
 
 Use `vscope_data` to read, edit, and write vscope recordings. The filename
 extension selects the format. `.bscope` uses binary sample blocks, and
-`.vscope` uses JSON with pipe-separated sample values.
+`.vscope` uses JSON with pipe-separated sample values. The binary codec
+supports little-endian hosts.
 
 ```dq
 use vscope_data
