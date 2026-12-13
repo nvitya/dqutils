@@ -18,7 +18,6 @@ const PKGVER_CONFIGFILE : rostr = '1.0'
 use strparse
 use file
 use print
-use strutils
 
 object EConfigFile(Exception):
 endobject
