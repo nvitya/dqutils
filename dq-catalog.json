@@ -1,5 +1,5 @@
 {
-  "packages: [
+  "packages": [
     {"name": "configfile"},
     {"name": "i2c"},
     {"name": "vscope_data"}
