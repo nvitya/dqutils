@@ -1,0 +1,254 @@
+// Simple SocketCAN interface for DQ. The Linux CAN interface must already be configured.
+
+use socket
+
+object ESocketCan(Exception):
+endobject
+
+const CAN_EFF_FLAG : uint32 = 0x80000000
+const CAN_RTR_FLAG : uint32 = 0x40000000
+const CAN_ERR_FLAG : uint32 = 0x20000000
+
+const CAN_SFF_MASK : uint32 = 0x000007FF
+const CAN_EFF_MASK : uint32 = 0x1FFFFFFF
+const CAN_ERR_MASK : uint32 = 0x1FFFFFFF
+
+const CAN_MAX_DLEN   : uint = 8
+const CANFD_MAX_DLEN : uint = 64
+
+const CANFD_BRS : byte = 0x01
+const CANFD_ESI : byte = 0x02
+const CANFD_FDF : byte = 0x04
+
+// struct can_frame (16 bytes)
+struct SCanFrame:
+    can_id   : uint32
+    len      : byte
+    _pad     : byte
+    _res0    : byte
+    len8_dlc : byte
+    data     : [CAN_MAX_DLEN] byte
+endstruct
+
+// struct canfd_frame (72 bytes; ID, length and payload offsets shared with SCanFrame)
+struct SCanFdFrame:
+    can_id : uint32
+    len    : byte
+    flags  : byte
+    _res0  : byte
+    _res1  : byte
+    data   : [CANFD_MAX_DLEN] byte
+endstruct
+
+// Blocking I/O. Open, receive, send and source lookup raise ESocketCan on failure.
+object OSocketCan:
+private
+    sock       : TSocket = INVALID_SOCKET
+    fd_enabled : bool
+    ifname     : embstr(16)
+    src_index  : uint32
+    src_name   : [16] char
+
+    func Receive(buf : pointer, size : uint) -> int32 ..
+    func Send(buf : pointer, size : uint) ..
+
+public
+    func *Destroy() ..
+    // "any" receives from all interfaces. FD support is opt-in and required if requested.
+    func Open(device : strslice, enable_fd : bool = false) ..
+    func Close() ..
+    // Valid after a successful receive, until the next receive or close.
+    func SourceName() -> strslice ..
+
+    // Use RecvMessage on classic sockets. FD sockets accept both frame types.
+    func RecvMessage(frame : refout SCanFrame) ..
+    func RecvMessageFd(frame : refout SCanFdFrame, is_fd : refout bool) ..
+
+    // Sending requires a named interface. FD sockets can also send classic frames.
+    func SendMessage(frame : ref SCanFrame) ..
+    func SendMessageFd(frame : ref SCanFdFrame) ..
+endobject
+
+implementation
+
+const AF_CAN  : int = 29
+const PF_CAN  : int = 29
+const CAN_RAW : int = 1
+
+const SOL_CAN_BASE       : int = 100
+const SOL_CAN_RAW        : int = SOL_CAN_BASE + CAN_RAW
+const CAN_RAW_FD_FRAMES  : int = 5
+
+const CAN_MTU   : int32 = 16
+const CANFD_MTU : int32 = 72
+const IFNAMSIZ  : uint  = 16
+
+// struct sockaddr_can (24 bytes on both x86_64 and armhf Linux)
+struct SSockAddrCan:
+    can_family  : uint16
+    _pad        : uint16
+    can_ifindex : int32
+    can_addr    : [2] uint64
+endstruct
+
+func libc_if_nametoindex(ifname : ^char) -> uint32 [[external('if_nametoindex')]] ..
+func libc_if_indextoname(ifindex : uint32, ifname : ^char) -> ^char [[external('if_indextoname')]] ..
+func libc_strerror(errnum : int32) -> ^char [[external('strerror')]] ..
+
+func RaiseCanError(operation : strslice, err : int32):
+    var msg : ^char = libc_strerror(err)
+    if msg == nil:
+        raise ESocketCan('{} failed (errno {})', [operation, err])
+    endif
+    raise ESocketCan('{} failed: {} ({})', [operation, StrSlice(msg, PcharLen(msg)), err])
+endfunc
+
+func OSocketCan.*Destroy():
+    Close()
+endfunc
+
+func OSocketCan.Close():
+    use socket
+    if sock <> INVALID_SOCKET:
+        CloseSocket(sock)
+        sock = INVALID_SOCKET
+    endif
+    fd_enabled = false
+    ifname.Clear()
+endfunc
+
+func OSocketCan.Open(device : strslice, enable_fd : bool = false):
+    use socket, ., sys
+    Close()
+    if device.length == 0 or device.length >= IFNAMSIZ:
+        raise ESocketCan('Invalid CAN interface name "{}"', [device])
+    endif
+
+    var addr : SSockAddrCan = {}
+    addr.can_family = uint16(AF_CAN)
+    if device <> "any":
+        ifname.Add(device)
+        addr.can_ifindex = int32(libc_if_nametoindex(ifname.pchar))
+        if addr.can_ifindex == 0:
+            RaiseCanError("Interface lookup", Errno())
+        endif
+    endif
+
+    sock = libc_socket(PF_CAN, SOCK_RAW, CAN_RAW)
+    if sock == INVALID_SOCKET:
+        RaiseCanError("Socket creation", SocketErrno())
+    endif
+    if enable_fd:
+        var enabled : int32 = 1
+        if libc_setsockopt(sock, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, %enabled, SizeOf(enabled)) < 0:
+            var err : int32 = SocketErrno()
+            Close()
+            RaiseCanError("Enabling CAN FD", err)
+        endif
+    endif
+    if libc_bind(sock, %addr, SizeOf(addr)) < 0:
+        var err : int32 = SocketErrno()
+        Close()
+        RaiseCanError("Socket bind", err)
+    endif
+    fd_enabled = enable_fd
+endfunc
+
+func OSocketCan.SourceName() -> strslice:
+    use ., sys
+    if ifname.length > 0:
+        return ifname
+    endif
+    var name_ptr : ^char = libc_if_indextoname(src_index, %src_name[0])
+    if name_ptr == nil:
+        RaiseCanError("Source interface lookup", Errno())
+    endif
+    return StrSlice(name_ptr, PcharLen(name_ptr))
+endfunc
+
+func OSocketCan.Receive(buf : pointer, size : uint) -> int32:
+    use socket, .
+    if sock == INVALID_SOCKET:
+        raise ESocketCan("Cannot receive on a closed CAN socket")
+    endif
+    var addr : SSockAddrCan = {}
+    var n : int32 = -1
+    while n < 0:
+        var addrlen : TSockLen = SizeOf(addr)
+        n = libc_recvfrom(sock, buf, size, 0, %addr, %addrlen)
+        if n < 0:
+            var err : int32 = SocketErrno()
+            if err <> EINTR:
+                RaiseCanError("CAN receive", err)
+            endif
+        endif
+    endwhile
+    if n <> CAN_MTU and n <> CANFD_MTU:
+        raise ESocketCan('Unexpected CAN frame size of {} bytes', [n])
+    endif
+    src_index = uint32(addr.can_ifindex)
+    return n
+endfunc
+
+func OSocketCan.RecvMessage(frame : refout SCanFrame):
+    use .
+    if fd_enabled:
+        raise ESocketCan("Use RecvMessageFd on a CAN FD socket")
+    endif
+    frame = {}
+    Receive(%frame, SizeOf(frame))
+endfunc
+
+func OSocketCan.RecvMessageFd(frame : refout SCanFdFrame, is_fd : refout bool):
+    use .
+    if not fd_enabled:
+        raise ESocketCan("RecvMessageFd requires CAN FD support enabled at open")
+    endif
+    frame = {}
+    is_fd = Receive(%frame, SizeOf(frame)) == CANFD_MTU
+    if not is_fd:
+        frame.flags = 0
+    endif
+endfunc
+
+func OSocketCan.Send(buf : pointer, size : uint):
+    use socket, .
+    if sock == INVALID_SOCKET:
+        raise ESocketCan("Cannot send on a closed CAN socket")
+    endif
+    if ifname.length == 0:
+        raise ESocketCan("Sending requires a named CAN interface")
+    endif
+    var n : int32 = -1
+    while n < 0:
+        n = libc_send(sock, buf, size, 0)
+        if n < 0:
+            var err : int32 = SocketErrno()
+            if err <> EINTR:
+                RaiseCanError("CAN send", err)
+            endif
+        endif
+    endwhile
+    if uint(n) <> size:
+        raise ESocketCan('Incomplete CAN send ({} of {} bytes)', [n, size])
+    endif
+endfunc
+
+func OSocketCan.SendMessage(frame : ref SCanFrame):
+    use .
+    if uint(frame.len) > CAN_MAX_DLEN:
+        raise ESocketCan('Invalid classic CAN payload length {}', [frame.len])
+    endif
+    Send(%frame, SizeOf(frame))
+endfunc
+
+func OSocketCan.SendMessageFd(frame : ref SCanFdFrame):
+    use .
+    if not fd_enabled:
+        raise ESocketCan("SendMessageFd requires CAN FD support enabled at open")
+    endif
+    if uint(frame.len) > CANFD_MAX_DLEN:
+        raise ESocketCan('Invalid CAN FD payload length {}', [frame.len])
+    endif
+    Send(%frame, SizeOf(frame))
+endfunc

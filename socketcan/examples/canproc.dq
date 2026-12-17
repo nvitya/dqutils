@@ -1,0 +1,114 @@
+use print
+use time
+use socketcan
+
+const CAN_DEVICE : rostr = "can1"
+
+func FormatCanFrame(out_line : embstr, ifname : strslice, can_id : uint32, len : byte, data : []byte, is_fd : bool, flags : byte):
+    var timestamp_us : int64 = AbsMicroTime()
+    out_line.Clear()
+
+    var secs : int64 = timestamp_us div 1000000
+    var usec : int64 = timestamp_us mod 1000000
+    if usec < 0:
+        usec = -usec
+    endif
+
+    out_line.AddFmt('({:d}.{:06d})  {:<6}  ', [secs, usec, ifname])
+
+    var is_err : bool = (can_id & CAN_ERR_FLAG) <> 0
+    var is_eff : bool = (can_id & CAN_EFF_FLAG) <> 0
+    var is_rtr : bool = (can_id & CAN_RTR_FLAG) <> 0
+
+    if is_err:
+        out_line.AddFmt('{:08X}', [can_id & CAN_ERR_MASK])
+    elif is_eff:
+        out_line.AddFmt('{:08X}', [can_id & CAN_EFF_MASK])
+    else:
+        out_line.AddFmt('     {:03X}', [can_id & CAN_SFF_MASK])
+    endif
+
+    var dlen : uint = uint(len)
+    if dlen > data.length:
+        dlen = data.length
+    endif
+
+    out_line.AddFmt('  [{:d}]', [dlen])
+
+    if is_err:
+        out_line.Add('  ERR')
+    elif is_fd:
+        out_line.Add('  FD')
+        var has_brs : bool = (flags & CANFD_BRS) <> 0
+        var has_esi : bool = (flags & CANFD_ESI) <> 0
+        if has_brs and has_esi:
+            out_line.Add('(BRS,ESI)')
+        elif has_brs:
+            out_line.Add('(BRS)')
+        elif has_esi:
+            out_line.Add('(ESI)')
+        endif
+    endif
+
+    if is_rtr and not is_fd:
+        out_line.Add('  RTR')
+    elif dlen > 0:
+        out_line.Add(' ')
+        for i : int = 0 count int(dlen):
+            out_line.AddFmt(' {:02X}', [uint(data[i])])
+        endfor
+    endif
+endfunc
+
+func *Main():
+    PrintSetUnbuffered()
+
+    var dev_name : strslice = CAN_DEVICE
+    var enable_fd : bool = false
+    var have_device : bool = false
+    for i : int = 1 count int(ArgCount()) - 1:
+        var arg_ptr : ^char = ArgStr(i)
+        var arg : strslice = StrSlice(arg_ptr, PcharLen(arg_ptr))
+        if arg == "-h" or arg == "--help":
+            PrintLn('Usage: canproc [--fd] [can_interface]')
+            PrintLn('Default interface: {} (use "any" for all CAN interfaces)', [CAN_DEVICE])
+            PrintLn('Use --fd to receive both classic CAN and CAN FD frames.')
+            return
+        elif arg == "--fd":
+            enable_fd = true
+        elif have_device:
+            PrintLn('Usage: canproc [--fd] [can_interface]')
+            Exit(1)
+        else:
+            dev_name = arg
+            have_device = true
+        endif
+    endfor
+
+    var can <- OSocketCan()
+    try:
+        can.Open(dev_name, enable_fd)
+        PrintLn('CAN processor listening on {}', [dev_name])
+        var line : embstr(320) = ''
+        if enable_fd:
+            var fd : SCanFdFrame = {}
+            var is_fd : bool = false
+            while true:
+                can.RecvMessageFd(fd, is_fd)
+                FormatCanFrame(line, can.SourceName(), fd.can_id, fd.len, fd.data, is_fd, fd.flags)
+                PrintLn(line)
+            endwhile
+        else:
+            var frame : SCanFrame = {}
+            while true:
+                can.RecvMessage(frame)
+                FormatCanFrame(line, can.SourceName(), frame.can_id, frame.len, frame.data, false, 0)
+                PrintLn(line)
+            endwhile
+        endif
+    except ESocketCan as e:
+        can.Close()
+        PrintLn('CAN error on "{}": {}', [dev_name, e.message])
+        Exit(1)
+    endtry
+endfunc
