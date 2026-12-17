@@ -1,4 +1,7 @@
+.dqbuild
 numbered-bookmarks.json
+
+*.bak
 
 # Prerequisites
 *.d
